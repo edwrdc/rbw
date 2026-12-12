@@ -188,6 +188,8 @@ pub struct Db {
     pub protected_private_key: Option<String>,
     pub protected_org_keys: std::collections::HashMap<String, String>,
 
+    pub user_id: Option<String>,
+
     pub entries: Vec<Entry>,
 }
 
@@ -312,5 +314,49 @@ impl Db {
             || self.iterations.is_none()
             || self.kdf.is_none()
             || self.protected_key.is_none()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::Db;
+
+    #[test]
+    fn test_legacy_db_without_user_id_deserializes() {
+        let json = r#"{
+            "access_token": "access-token",
+            "refresh_token": "refresh-token",
+            "kdf": null,
+            "iterations": null,
+            "memory": null,
+            "parallelism": null,
+            "protected_key": "protected-key",
+            "protected_private_key": "protected-private-key",
+            "protected_org_keys": {},
+            "entries": []
+        }"#;
+
+        let db: Db = serde_json::from_str(json).unwrap();
+
+        assert_eq!(db.user_id, None);
+        assert_eq!(db.access_token.as_deref(), Some("access-token"));
+        assert_eq!(db.refresh_token.as_deref(), Some("refresh-token"));
+    }
+
+    #[test]
+    fn test_db_user_id_roundtrip() {
+        let mut db = Db::new();
+        db.access_token = Some("access-token".to_string());
+        db.refresh_token = Some("refresh-token".to_string());
+        db.user_id = Some("user-id".to_string());
+
+        let json = serde_json::to_value(&db).unwrap();
+        assert_eq!(json["user_id"], serde_json::json!("user-id"));
+
+        let db: Db = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(db.user_id.as_deref(), Some("user-id"));
+        assert_eq!(db.access_token.as_deref(), Some("access-token"));
+        assert_eq!(db.refresh_token.as_deref(), Some("refresh-token"));
+        assert_eq!(serde_json::to_value(&db).unwrap(), json);
     }
 }

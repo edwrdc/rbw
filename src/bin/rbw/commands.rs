@@ -1564,6 +1564,7 @@ pub fn add(
     unlock()?;
 
     let mut db = load_db()?;
+    let user_id = user_id(&mut db)?;
     // unwrap is safe here because the call to unlock above is guaranteed to
     // populate these or error
     let mut access_token = db.access_token.as_ref().unwrap().clone();
@@ -1643,6 +1644,7 @@ pub fn add(
     if let (Some(tokens), ()) = rbw::actions::add(
         &access_token,
         &refresh_token,
+        &user_id,
         &name,
         &rbw::db::EntryData::Login {
             username,
@@ -1680,6 +1682,7 @@ pub fn generate(
         unlock()?;
 
         let mut db = load_db()?;
+        let user_id = user_id(&mut db)?;
         // unwrap is safe here because the call to unlock above is guaranteed
         // to populate these or error
         let mut access_token = db.access_token.as_ref().unwrap().clone();
@@ -1749,6 +1752,7 @@ pub fn generate(
         if let (Some(tokens), ()) = rbw::actions::add(
             &access_token,
             &refresh_token,
+            &user_id,
             &name,
             &rbw::db::EntryData::Login {
                 username,
@@ -1781,6 +1785,7 @@ pub fn edit(
     unlock()?;
 
     let mut db = load_db()?;
+    let user_id = user_id(&mut db)?;
     let access_token = db.access_token.as_ref().unwrap();
     let refresh_token = db.refresh_token.as_ref().unwrap();
 
@@ -1880,6 +1885,7 @@ pub fn edit(
     if let (Some(tokens), ()) = rbw::actions::edit(
         access_token,
         refresh_token,
+        &user_id,
         &entry.id,
         entry.org_id.as_deref(),
         &entry.name,
@@ -2675,6 +2681,33 @@ fn parse_editor(contents: &str) -> (Option<String>, Option<String>) {
     (password, notes)
 }
 
+fn user_id_with_resync(
+    db: &mut rbw::db::Db,
+    resync: impl FnOnce() -> anyhow::Result<rbw::db::Db>,
+) -> anyhow::Result<String> {
+    if db.user_id.as_deref().is_none_or(str::is_empty) {
+        *db = resync().context("failed to sync user id")?;
+    }
+    db.user_id
+        .as_deref()
+        .filter(|user_id| !user_id.is_empty())
+        .map(std::string::ToString::to_string)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "user id is missing from the database after syncing; \
+                restart the rbw agent (run `rbw stop-agent`, then \
+                `rbw sync` again)"
+            )
+        })
+}
+
+fn user_id(db: &mut rbw::db::Db) -> anyhow::Result<String> {
+    user_id_with_resync(db, || {
+        crate::actions::sync()?;
+        load_db()
+    })
+}
+
 fn load_db() -> anyhow::Result<rbw::db::Db> {
     let config = rbw::config::Config::load()?;
     config.email.as_ref().map_or_else(
@@ -2842,6 +2875,83 @@ fn display_field(name: &str, field: Option<&str>, clipboard: bool) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_user_id_present_does_not_resync() {
+        let mut db = rbw::db::Db::new();
+        db.user_id = Some("existing-user-id".to_string());
+
+        let id = user_id_with_resync(&mut db, || {
+            panic!("resync must not run when the user id is present")
+        })
+        .unwrap();
+
+        assert_eq!(id, "existing-user-id");
+    }
+
+    #[test]
+    fn test_user_id_resyncs_and_reloads_tokens() {
+        let mut db = rbw::db::Db::new();
+        db.access_token = Some("stale-access-token".to_string());
+        db.refresh_token = Some("stale-refresh-token".to_string());
+
+        let id = user_id_with_resync(&mut db, || {
+            let mut db = rbw::db::Db::new();
+            db.user_id = Some("synced-user-id".to_string());
+            db.access_token = Some("fresh-access-token".to_string());
+            db.refresh_token = Some("fresh-refresh-token".to_string());
+            Ok(db)
+        })
+        .unwrap();
+
+        assert_eq!(id, "synced-user-id");
+        assert_eq!(db.access_token.as_deref(), Some("fresh-access-token"));
+        assert_eq!(db.refresh_token.as_deref(), Some("fresh-refresh-token"));
+        assert_eq!(db.user_id.as_deref(), Some("synced-user-id"));
+    }
+
+    #[test]
+    fn test_user_id_missing_after_resync_is_rejected() {
+        let mut db = rbw::db::Db::new();
+
+        let err = user_id_with_resync(&mut db, || Ok(rbw::db::Db::new()))
+            .unwrap_err();
+        let message = format!("{err:#}");
+
+        assert!(message.contains("missing"), "{message}");
+        assert!(message.contains("restart"), "{message}");
+    }
+
+    #[test]
+    fn test_user_id_resync_error_is_reported() {
+        let mut db = rbw::db::Db::new();
+
+        let err =
+            user_id_with_resync(&mut db, || anyhow::bail!("sync failed"))
+                .unwrap_err();
+        let message = format!("{err:#}");
+
+        assert!(message.contains("failed to sync user id"), "{message}");
+        assert!(message.contains("sync failed"), "{message}");
+    }
+
+    #[test]
+    fn test_user_id_empty_after_resync_is_rejected() {
+        let mut db = rbw::db::Db::new();
+        db.user_id = Some(String::new());
+
+        let mut resynced = false;
+        let err = user_id_with_resync(&mut db, || {
+            resynced = true;
+            let mut db = rbw::db::Db::new();
+            db.user_id = Some(String::new());
+            Ok(db)
+        })
+        .unwrap_err();
+
+        assert!(resynced, "an empty user id must trigger a resync");
+        assert!(format!("{err:#}").contains("restart"));
+    }
 
     #[test]
     fn test_find_entry() {

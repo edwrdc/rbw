@@ -563,6 +563,8 @@ impl SyncResCipher {
 
 #[derive(serde::Deserialize, Debug)]
 struct SyncResProfile {
+    #[serde(rename = "Id", alias = "id")]
+    id: String,
     #[serde(rename = "Key", alias = "key")]
     key: String,
     #[serde(rename = "PrivateKey", alias = "privateKey")]
@@ -766,6 +768,8 @@ struct CiphersPostReq {
     identity: Option<CipherIdentity>,
     #[serde(rename = "secureNote")]
     secure_note: Option<CipherSecureNote>,
+    #[serde(rename = "encryptedFor")]
+    encrypted_for: String,
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -786,6 +790,8 @@ struct CiphersPutReq {
     secure_note: Option<CipherSecureNote>,
     #[serde(rename = "passwordHistory")]
     password_history: Vec<CiphersPutReqHistory>,
+    #[serde(rename = "encryptedFor")]
+    encrypted_for: String,
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -1159,6 +1165,7 @@ impl Client {
         String,
         std::collections::HashMap<String, String>,
         Vec<crate::db::Entry>,
+        String,
     )> {
         let client = self.reqwest_client().await?;
         let res = client
@@ -1189,6 +1196,7 @@ impl Client {
                     sync_res.profile.private_key,
                     org_keys,
                     ciphers,
+                    sync_res.profile.id,
                 ))
             }
             reqwest::StatusCode::UNAUTHORIZED => {
@@ -1203,6 +1211,7 @@ impl Client {
     pub fn add(
         &self,
         access_token: &str,
+        user_id: &str,
         name: &str,
         data: &crate::db::EntryData,
         notes: Option<&str>,
@@ -1217,6 +1226,7 @@ impl Client {
             card: None,
             identity: None,
             secure_note: None,
+            encrypted_for: user_id.to_string(),
         };
         match data {
             crate::db::EntryData::Login {
@@ -1326,6 +1336,7 @@ impl Client {
     pub fn edit(
         &self,
         access_token: &str,
+        user_id: &str,
         id: &str,
         org_id: Option<&str>,
         name: &str,
@@ -1367,6 +1378,7 @@ impl Client {
                     password: entry.password.clone(),
                 })
                 .collect(),
+            encrypted_for: user_id.to_string(),
         };
         match data {
             crate::db::EntryData::Login {
@@ -1771,4 +1783,78 @@ fn classify_login_error(error_res: &ConnectErrorRes, code: u16) -> Error {
 
     log::warn!("unexpected error received during login: {error_res:?}");
     Error::RequestFailed { status: code }
+}
+
+#[cfg(test)]
+mod test {
+    use super::{CiphersPostReq, CiphersPutReq, SyncResProfile};
+
+    fn parse_profile(json: &str) -> SyncResProfile {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn test_sync_profile_id_pascal_case() {
+        let profile = parse_profile(
+            r#"{
+                "Id": "user-id-from-vaultwarden",
+                "Key": "2.key",
+                "PrivateKey": "2.private-key",
+                "Organizations": []
+            }"#,
+        );
+        assert_eq!(profile.id, "user-id-from-vaultwarden");
+    }
+
+    #[test]
+    fn test_sync_profile_id_camel_case() {
+        let profile = parse_profile(
+            r#"{
+                "id": "user-id-from-bitwarden",
+                "key": "2.key",
+                "privateKey": "2.private-key",
+                "organizations": []
+            }"#,
+        );
+        assert_eq!(profile.id, "user-id-from-bitwarden");
+    }
+
+    #[test]
+    fn test_ciphers_post_req_encrypted_for() {
+        let req = CiphersPostReq {
+            ty: 1,
+            folder_id: None,
+            name: "example".to_string(),
+            notes: None,
+            login: None,
+            card: None,
+            identity: None,
+            secure_note: None,
+            encrypted_for: "user-id".to_string(),
+        };
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["encryptedFor"], serde_json::json!("user-id"));
+        assert!(json.get("encrypted_for").is_none());
+    }
+
+    #[test]
+    fn test_ciphers_put_req_encrypted_for() {
+        let req = CiphersPutReq {
+            ty: 1,
+            folder_id: None,
+            organization_id: None,
+            name: "example".to_string(),
+            notes: None,
+            login: None,
+            card: None,
+            identity: None,
+            fields: vec![],
+            secure_note: None,
+            password_history: vec![],
+            encrypted_for: "user-id".to_string(),
+        };
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["encryptedFor"], serde_json::json!("user-id"));
+        assert!(json.get("encrypted_for").is_none());
+    }
 }
